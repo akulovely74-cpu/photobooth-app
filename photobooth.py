@@ -7,10 +7,18 @@ import os
 # --- SETTING APLIKASI ---
 st.set_page_config(page_title="PHOTOBOOTH", layout="wide")
 
+# CSS Diperbaiki agar teks Radio Button dan Label berwarna hitam pekat
 st.markdown("""
 <style>
     .stApp { background-color: #FFFFFF; color: #111111; }
     .title-text { text-align: center; font-size: 36px; font-weight: bold; color: #111111; margin-bottom: 20px; }
+    
+    /* Paksa teks radio button & label jadi hitam */
+    div[data-widget="stRadio"] label, div[data-widget="stRadio"] p, div[data-widget="stRadio"] span {
+        color: #111111 !important;
+        font-weight: bold !important;
+    }
+    
     .stButton>button { background-color: #111111; color: white; border-radius: 8px; font-weight: bold; border: none; width: 100%; }
 </style>
 """, unsafe_allow_html=True)
@@ -47,7 +55,6 @@ def replace_green_screen(frame_path, photos):
 if step == "1. PILIH FRAME":
     st.subheader("🎨 PILIH DESIGN FRAME")
     
-    # Hanya mencari file yang namanya berawalan 'frame' (mengabaikan foto hasil photobooth_)
     frame_files = []
     for root, dirs, files in os.walk("."):
         if ".git" in root: continue
