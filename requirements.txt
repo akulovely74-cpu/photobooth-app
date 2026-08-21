@@ -1,3 +1,4 @@
 streamlit
-streamlit-cropper
+opencv-python-headless
 pillow
+numpy
