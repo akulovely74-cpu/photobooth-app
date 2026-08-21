@@ -19,7 +19,7 @@ st.markdown("""
 st.markdown("<div class='title-text'>📸 PHOTOBOOTH 📸</div>", unsafe_allow_html=True)
 
 if 'selected_frame' not in st.session_state:
-    st.session_state.selected_frame = "photostrip/photostrip/frame1.jpeg"
+    st.session_state.selected_frame = "photostrip/frame1.jpeg"
 if 'captured_photos' not in st.session_state:
     st.session_state.captured_photos = []
 
@@ -52,7 +52,7 @@ if step == "1. PILIH FRAME":
         for i in range(4):
             idx = row_start + i
             if idx <= 20:
-                f_name = f"photostrip/photostrip/frame{idx}.jpeg"
+                f_name = f"photostrip/frame{idx}.jpeg"
                 with cols[i]:
                     if os.path.exists(f_name):
                         st.image(f_name, use_container_width=True)
