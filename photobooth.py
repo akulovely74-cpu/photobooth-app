@@ -8,19 +8,16 @@ import io
 # --- SETTING APLIKASI ---
 st.set_page_config(page_title="PHOTOBOOTH", layout="wide")
 
-# CSS: Styling tampilan aplikasi
 st.markdown("""
 <style>
     .stApp { background-color: #FFFFFF !important; color: #000000 !important; }
     .title-text { text-align: center; font-size: 32px; font-weight: bold; color: #111111; margin-bottom: 20px; }
     
-    /* Paksa teks radio button & label jadi hitam */
     div[data-testid="stRadio"] label, div[data-testid="stRadio"] p, div[data-testid="stRadio"] span {
         color: #111111 !important;
         font-weight: bold !important;
     }
     
-    /* Styling Tombol */
     .stButton>button { background-color: #4A90E2 !important; color: white !important; border-radius: 8px; font-weight: bold; border: none; width: 100%; }
     .stDownloadButton>button { background-color: #27AE60 !important; color: white !important; border-radius: 8px; font-weight: bold; border: none; width: 100%; }
 </style>
@@ -28,7 +25,6 @@ st.markdown("""
 
 st.markdown("<div class='title-text'>📸 PHOTOBOOTH 📸</div>", unsafe_allow_html=True)
 
-# Inisialisasi State
 if 'selected_frame' not in st.session_state: 
     st.session_state.selected_frame = ""
 if 'captured_photos' not in st.session_state: 
@@ -36,7 +32,6 @@ if 'captured_photos' not in st.session_state:
 
 step = st.radio("PILIH TAHAPAN:", ["1. PILIH FRAME", "2. AMBIL/UPLOAD FOTO", "3. FILTER & HASIL"], horizontal=True)
 
-# --- FUNGSI FILTER ---
 def apply_filter(img, filter_type):
     if filter_type == "Vintage":
         img = ImageEnhance.Color(img).enhance(0.8)
@@ -50,7 +45,6 @@ def apply_filter(img, filter_type):
         img = ImageEnhance.Contrast(img).enhance(1.2)
     return img
 
-# --- FUNGSI PENGGANTI GREEN SCREEN ---
 def replace_green_screen(frame_path, photos, filter_type="Normal"):
     frame_cv = cv2.imread(frame_path)
     if frame_cv is None: 
@@ -58,23 +52,23 @@ def replace_green_screen(frame_path, photos, filter_type="Normal"):
         
     hsv = cv2.cvtColor(frame_cv, cv2.COLOR_BGR2HSV)
     
-    # Toleransi hijau diperlebar agar gradasi/bayangan di frame ikut terdeteksi
-    lower_green = np.array([30, 30, 30])
-    upper_green = np.array([90, 255, 255])
+    # Deteksi warna hijau murni (Green Screen) secara ketat agar latar belakang biru/gelap tidak ikut terpotong
+    lower_green = np.array([35, 80, 80])
+    upper_green = np.array([85, 255, 255])
     
     mask = cv2.inRange(hsv, lower_green, upper_green)
     
-    # Pembersihan Noise
-    kernel = np.ones((5, 5), np.uint8)
+    # Bersihkan noise masking
+    kernel = np.ones((3, 3), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
     
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    valid_contours = [c for c in contours if cv2.contourArea(c) > 2000]
     
-    # Filter kontur berukuran cukup besar (min luas 1000 px)
-    valid_contours = [c for c in contours if cv2.contourArea(c) > 1000]
-    
-    # Urutkan kontur dari posisi Atas ke Bawah, lalu Kiri ke Kanan
+    if not valid_contours:
+        return Image.fromarray(cv2.cvtColor(frame_cv, cv2.COLOR_BGR2RGB))
+        
+    # Sort slot dari Atas ke Bawah, Kiri ke Kanan
     bounding_boxes = sorted([cv2.boundingRect(c) for c in valid_contours], key=lambda b: (b[1] // 80, b[0]))
     
     result = frame_cv.copy()
@@ -83,7 +77,7 @@ def replace_green_screen(frame_path, photos, filter_type="Normal"):
         if idx < len(photos):
             photo = apply_filter(photos[idx], filter_type)
             
-            # Crop & Resize pas dengan slot
+            # Fit foto ke area bounding box
             photo_resized = ImageOps.fit(photo, (w, h), Image.Resampling.LANCZOS)
             photo_cv = cv2.cvtColor(np.array(photo_resized), cv2.COLOR_RGB2BGR)
             
@@ -92,9 +86,8 @@ def replace_green_screen(frame_path, photos, filter_type="Normal"):
             
             mask_3d = cv2.merge([sub_mask, sub_mask, sub_mask])
             
-            # Tempel foto HANYA pada piksel hijau
-            filled_sub = np.where(mask_3d > 0, photo_cv, sub_frame)
-            result[y:y+h, x:x+w] = filled_sub
+            # Ganti HANYA piksel hijau murni dengan foto
+            result[y:y+h, x:x+w] = np.where(mask_3d > 0, photo_cv, sub_frame)
 
     return Image.fromarray(cv2.cvtColor(result, cv2.COLOR_BGR2RGB))
 
@@ -105,7 +98,7 @@ if step == "1. PILIH FRAME":
     frame_files = sorted([os.path.join(r, f) for r, _, fs in os.walk(".") if ".git" not in r for f in fs if f.lower().startswith("frame") and f.lower().endswith(('.png', '.jpg', '.jpeg'))])
     
     if not frame_files: 
-        st.warning("⚠️ Belum ada file frame! Pastikan nama file frame diawali kata 'frame' (contoh: frame1.png) di folder proyek.")
+        st.warning("⚠️ Belum ada file frame! Pastikan nama file frame diawali kata 'frame' di folder proyek.")
     else:
         cols = st.columns(4)
         for idx, f_path in enumerate(frame_files):
@@ -121,7 +114,6 @@ elif step == "2. AMBIL/UPLOAD FOTO":
     
     tab_cam, tab_gal = st.tabs(["📷 Kamera Langsung", "📁 Upload dari Galeri"])
     
-    # Opsi 1: Kamera Langsung
     with tab_cam:
         cam_photo = st.camera_input("Ambil Foto")
         if cam_photo:
@@ -130,7 +122,6 @@ elif step == "2. AMBIL/UPLOAD FOTO":
                 st.success(f"Foto ke-{len(st.session_state.captured_photos)} disimpan!")
                 st.rerun()
 
-    # Opsi 2: Upload Galeri
     with tab_gal:
         uploaded_files = st.file_uploader("Upload Foto Sekaligus:", type=['png', 'jpg', 'jpeg'], accept_multiple_files=True)
         if uploaded_files:
@@ -138,7 +129,6 @@ elif step == "2. AMBIL/UPLOAD FOTO":
                 st.session_state.captured_photos = [Image.open(f) for f in uploaded_files]
                 st.success(f"✅ Berhasil menyimpan {len(uploaded_files)} foto!")
 
-    # Display Preview Foto Terkumpul
     if st.session_state.captured_photos:
         st.write("---")
         st.write(f"📸 **Foto Tersimpan:** {len(st.session_state.captured_photos)} foto")
