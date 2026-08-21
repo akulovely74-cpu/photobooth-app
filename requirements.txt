@@ -2,3 +2,6 @@ streamlit
 opencv-python-headless
 pillow
 numpy
+streamlit
+streamlit-cropper
+pillow
