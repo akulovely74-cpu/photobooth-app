@@ -4,28 +4,21 @@ import numpy as np
 from PIL import Image, ImageOps
 import os
 
+# --- SETTING APLIKASI ---
 st.set_page_config(page_title="PHOTOBOOTH", layout="wide")
 
-st.markdown("<h1 style='text-align: center;'>📸 PHOTOBOOTH 📸</h1>", unsafe_allow_html=True)
+st.markdown("""
+<style>
+    .stApp { background-color: #FFFFFF; color: #111111; }
+    .title-text { text-align: center; font-size: 36px; font-weight: bold; color: #111111; margin-bottom: 20px; }
+    .stButton>button { background-color: #111111; color: white; border-radius: 8px; font-weight: bold; border: none; width: 100%; }
+</style>
+""", unsafe_allow_html=True)
 
-# Otomatis cari semua file gambar (png, jpg, jpeg) di seluruh subfolder
-@st.cache_data
-def get_all_image_files():
-    valid_extensions = ('.png', '.jpg', '.jpeg', '.PNG', '.JPG', '.JPEG')
-    image_paths = []
-    for root, dirs, files in os.walk("."):
-        # Lewati folder tersembunyi/system
-        if ".git" in root or ".streamlit" in root:
-            continue
-        for file in files:
-            if file.endswith(valid_extensions):
-                image_paths.append(os.path.join(root, file))
-    return sorted(image_paths)
+st.markdown("<div class='title-text'>📸 PHOTOBOOTH 📸</div>", unsafe_allow_html=True)
 
-all_images = get_all_image_files()
-
-if 'selected_frame' not in st.session_state and all_images:
-    st.session_state.selected_frame = all_images[0]
+if 'selected_frame' not in st.session_state:
+    st.session_state.selected_frame = ""
 if 'captured_photos' not in st.session_state:
     st.session_state.captured_photos = []
 
@@ -54,18 +47,26 @@ def replace_green_screen(frame_path, photos):
 if step == "1. PILIH FRAME":
     st.subheader("🎨 PILIH DESIGN FRAME")
     
-    if not all_images:
-        st.error("⚠️ SAMA SELEKALI TIDAK ADA FILE GAMBAR DI GITHUB KAMU!")
-        st.info("Pastikan kamu sudah upload foto frame ke repository GitHub.")
+    # Hanya mencari file yang namanya berawalan 'frame' (mengabaikan foto hasil photobooth_)
+    frame_files = []
+    for root, dirs, files in os.walk("."):
+        if ".git" in root: continue
+        for f in files:
+            if f.lower().startswith("frame") and f.lower().endswith(('.png', '.jpg', '.jpeg')):
+                frame_files.append(os.path.join(root, f))
+                
+    frame_files = sorted(frame_files)
+
+    if not frame_files:
+        st.warning("Belum ada file frame yang berawalan nama 'frame'")
     else:
-        # Tampilkan semua gambar yang ditemukan
         cols = st.columns(4)
-        for idx, img_path in enumerate(all_images):
+        for idx, f_path in enumerate(frame_files):
             with cols[idx % 4]:
-                st.image(img_path, caption=os.path.basename(img_path), use_container_width=True)
+                st.image(f_path, use_container_width=True)
                 if st.button(f"Pilih Frame {idx+1}", key=f"btn_{idx}"):
-                    st.session_state.selected_frame = img_path
-                    st.success(f"Frame terpilih: {os.path.basename(img_path)}")
+                    st.session_state.selected_frame = f_path
+                    st.success("Frame Terpilih!")
 
 elif step == "2. AMBIL FOTO":
     img = st.camera_input("Kamera")
@@ -73,7 +74,7 @@ elif step == "2. AMBIL FOTO":
         if st.button("Simpan"):
             st.session_state.captured_photos.append(Image.open(img))
             st.rerun()
-    if st.button("Reset Foto"):
+    if st.button("Reset"):
         st.session_state.captured_photos = []
         st.rerun()
 
@@ -82,4 +83,4 @@ elif step == "3. FILTER & HASIL":
         res = replace_green_screen(st.session_state.selected_frame, st.session_state.captured_photos)
         if res: st.image(res)
     else: 
-        st.warning("Ambil foto terlebih dahulu!")
+        st.warning("Pilih frame dan ambil foto dulu!")
