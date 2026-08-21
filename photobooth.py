@@ -2,13 +2,14 @@ import streamlit as st
 import cv2
 import numpy as np
 from PIL import Image, ImageOps, ImageEnhance
+from streamlit_cropper import st_cropper
 import os
 import io
 
 # --- SETTING APLIKASI ---
 st.set_page_config(page_title="PHOTOBOOTH", layout="wide")
 
-# CSS: Tombol lebih cantik & teks tetap terlihat jelas
+# CSS: Styling tampilan UI
 st.markdown("""
 <style>
     .stApp { background-color: #FFFFFF !important; color: #000000 !important; }
@@ -23,12 +24,15 @@ st.markdown("""
 
 st.markdown("<div class='title-text'>📸 PHOTOBOOTH 📸</div>", unsafe_allow_html=True)
 
+# Session State Initialization
 if 'selected_frame' not in st.session_state: 
     st.session_state.selected_frame = ""
-if 'captured_photos' not in st.session_state: 
-    st.session_state.captured_photos = []
+if 'raw_photos' not in st.session_state:
+    st.session_state.raw_photos = []
+if 'cropped_photos' not in st.session_state: 
+    st.session_state.cropped_photos = {}
 
-step = st.radio("PILIH TAHAPAN:", ["1. PILIH FRAME", "2. AMBIL 4 FOTO", "3. FILTER & HASIL"], horizontal=True)
+step = st.radio("PILIH TAHAPAN:", ["1. PILIH FRAME", "2. AMBIL/ATUR POSISI FOTO", "3. FILTER & HASIL"], horizontal=True)
 
 def apply_filter(img, filter_type):
     if filter_type == "Vintage":
@@ -43,59 +47,49 @@ def apply_filter(img, filter_type):
         img = ImageEnhance.Contrast(img).enhance(1.2)
     return img
 
-def replace_green_screen(frame_path, photos, filter_type):
+def get_slot_boxes(frame_path):
+    """Mendeteksi area slot hijau dan mengembalikan daftar bounding box (x, y, w, h) & ratio aspeknya"""
     frame_cv = cv2.imread(frame_path)
     if frame_cv is None: 
-        return None
+        return [], None, None
         
-    # Konversi Frame ke HSV untuk pendeteksian warna hijau
     hsv = cv2.cvtColor(frame_cv, cv2.COLOR_BGR2HSV)
-    
-    # Rentang rentang warna hijau (Hijau murni / Neon / Green Screen)
     lower_green = np.array([35, 40, 40])
     upper_green = np.array([85, 255, 255])
     
-    # Masking area hijau
     mask = cv2.inRange(hsv, lower_green, upper_green)
-    
-    # Pembersihan Noise pada Masking
     kernel = np.ones((5, 5), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
     
-    # Cari Kontur
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    
-    # Saring hanya kontur berukuran besar (mencegah titik noise terdeteksi sebagai slot)
     valid_contours = [c for c in contours if cv2.contourArea(c) > 3000]
-    
-    # Urutkan kontur dari Atas ke Bawah, lalu dari Kiri ke Kanan
-    # b[1] adalah koordinat Y, b[0] adalah koordinat X
     bounding_boxes = sorted([cv2.boundingRect(c) for c in valid_contours], key=lambda b: (b[1] // 100, b[0]))
     
+    return bounding_boxes, mask, frame_cv
+
+def replace_green_screen_manual(frame_path, cropped_photos_dict, filter_type):
+    bounding_boxes, mask, frame_cv = get_slot_boxes(frame_path)
+    if frame_cv is None or not bounding_boxes: 
+        return None
+
     result = frame_cv.copy()
     
-    # Proses pengisian foto ke slot
-    for idx, (x, y, w, h) in enumerate(bounding_boxes):
-        if idx < len(photos) and idx < 4:
-            # 1. Terapkan Filter pada Foto
-            photo = apply_filter(photos[idx], filter_type)
+    for idx, (x, y, w, h) in enumerate(bounding_boxes[:4]):
+        if idx in cropped_photos_dict:
+            photo = cropped_photos_dict[idx]
+            photo = apply_filter(photo, filter_type)
             
-            # 2. Crop & Resize foto sesuai ukuran bounding box secara rapi (LANCZOS)
-            photo_resized = ImageOps.fit(photo, (w, h), Image.Resampling.LANCZOS)
+            # Ubah ukuran foto hasil crop pengguna secara presisi agar pas ke slot
+            photo_resized = photo.resize((w, h), Image.Resampling.LANCZOS)
             photo_cv = cv2.cvtColor(np.array(photo_resized), cv2.COLOR_RGB2BGR)
             
-            # 3. Ambil potongan area frame & potongan mask hijau secara PRESISI
+            # Ambil potongan area frame & mask hijau
             sub_frame = result[y:y+h, x:x+w]
             sub_mask = mask[y:y+h, x:x+w]
-            
-            # 4. Buat Mask 3 Channel (BGR)
             mask_3d = cv2.merge([sub_mask, sub_mask, sub_mask])
             
-            # 5. Lakukan Penimpaan HANYA pada piksel yang bernilai HIJAU (>0)
-            # Jika piksel hijau -> ganti Foto. Jika BUKAN hijau (hiasan/frame) -> biarkan Frame Asli
+            # Tempelkan hanya pada piksel area hijau agar hiasan/garis bingkai tidak tertimpa
             filled_sub = np.where(mask_3d > 0, photo_cv, sub_frame)
-            
-            # Putar balik ke gambar utama
             result[y:y+h, x:x+w] = filled_sub
 
     return Image.fromarray(cv2.cvtColor(result, cv2.COLOR_BGR2RGB))
@@ -115,36 +109,70 @@ if step == "1. PILIH FRAME":
                 st.image(f_path, use_container_width=True)
                 if st.button(f"Pilih Frame {idx+1}", key=f"btn_{idx}"):
                     st.session_state.selected_frame = f_path
+                    st.session_state.cropped_photos = {} # Reset crop ketika frame diganti
                     st.success(f"✅ Frame {idx+1} Terpilih!")
 
-# --- TAHAP 2: AMBIL / UPLOAD 4 FOTO ---
+
+# --- TAHAP 2: AMBIL / UPLOAD & ATUR POSISI 4 FOTO ---
 elif step == "2. AMBIL 4 FOTO":
-    st.subheader("📸 UPLOAD FOTO")
-    st.info("Unggah **tepat 4 foto** agar semua slot di dalam frame terisi penuh!")
+    st.subheader("📸 UPLOAD & ATUR POSISI FOTO")
     
-    uploaded_files = st.file_uploader("Upload 4 Foto Sekaligus (Sesuai urutan dari atas ke bawah):", type=['png', 'jpg', 'jpeg'], accept_multiple_files=True)
-    
-    if uploaded_files:
-        if len(uploaded_files) != 4:
-            st.error(f"⚠️ Kamu mengupload {len(uploaded_files)} foto. Tolong upload **TEPAT 4 FOTO**!")
-        else:
-            if st.button("💾 Simpan & Proses 4 Foto"):
-                st.session_state.captured_photos = [Image.open(f) for f in uploaded_files]
-                st.success("✅ Tepat 4 foto berhasil disimpan! Silakan lanjut ke Tahap 3.")
-            
-    if st.session_state.captured_photos:
-        st.write("---")
-        st.write(f"📸 **Foto tersimpan saat ini:** {len(st.session_state.captured_photos)} foto")
+    if not st.session_state.selected_frame:
+        st.warning("⚠️ Pilih frame terlebih dahulu di **Tahap 1** untuk menentukan rasio pemotongan foto secara otomatis!")
+    else:
+        st.info("Unggah **tepat 4 foto**, lalu atur area/posisi foto menggunakan kotak pemotong di bawah agar sesuai slot frame.")
         
-        # Tampilkan preview 4 foto yang diupload secara bersampingan
-        cols_preview = st.columns(4)
-        for i, photo_preview in enumerate(st.session_state.captured_photos):
-            with cols_preview[i]:
-                st.image(photo_preview, caption=f"Foto {i+1}", use_container_width=True)
-                
-        if st.button("🔄 Reset / Ganti Foto"):
-            st.session_state.captured_photos = []
-            st.rerun()
+        uploaded_files = st.file_uploader("Upload 4 Foto Sekaligus:", type=['png', 'jpg', 'jpeg'], accept_multiple_files=True)
+        
+        if uploaded_files:
+            if len(uploaded_files) != 4:
+                st.error(f"⚠️ Kamu mengupload {len(uploaded_files)} foto. Tolong upload **TEPAT 4 FOTO**!")
+            else:
+                st.session_state.raw_photos = [Image.open(f) for f in uploaded_files]
+
+        if st.session_state.raw_photos:
+            bounding_boxes, _, _ = get_slot_boxes(st.session_state.selected_frame)
+            
+            st.write("---")
+            st.markdown("### ✂️ Atur Posisi Foto Sesuai Slot:")
+            
+            # Membuat tab untuk mengatur crop masing-masing foto secara interaktif
+            tabs = st.tabs([f"Foto {i+1}" for i in range(4)])
+            
+            for idx, tab in enumerate(tabs):
+                with tab:
+                    col_crop, col_preview = st.columns([2, 1])
+                    
+                    # Tentukan rasio aspek otomatis dari slot frame yang terdeteksi
+                    aspect_ratio = None
+                    if idx < len(bounding_boxes):
+                        _, _, w_box, h_box = bounding_boxes[idx]
+                        aspect_ratio = (w_box, h_box)
+                    
+                    with col_crop:
+                        st.write("Geser/ubah ukuran kotak pemotong di bawah:")
+                        cropped_img = st_cropper(
+                            st.session_state.raw_photos[idx],
+                            realtime_update=True,
+                            box_color='#4A90E2',
+                            aspect_ratio=aspect_ratio,
+                            key=f"cropper_{idx}"
+                        )
+                        st.session_state.cropped_photos[idx] = cropped_img
+                        
+                    with col_preview:
+                        st.write("Preview Potongan Foto:")
+                        st.image(cropped_img, use_container_width=True)
+
+            st.write("---")
+            if len(st.session_state.cropped_photos) == 4:
+                st.success("✅ Semua posisi foto berhasil diatur! Silakan lanjut ke Tahap 3.")
+            
+            if st.button("🔄 Reset Foto"):
+                st.session_state.raw_photos = []
+                st.session_state.cropped_photos = {}
+                st.rerun()
+
 
 # --- TAHAP 3: FILTER & HASIL ---
 elif step == "3. FILTER & HASIL":
@@ -153,13 +181,17 @@ elif step == "3. FILTER & HASIL":
     # Validasi kelengkapan data
     if not st.session_state.selected_frame:
         st.warning("⚠️ Kamu BELUM memilih frame di **Tahap 1**!")
-    elif len(st.session_state.captured_photos) < 4:
-        st.warning(f"⚠️ Foto tersimpan baru {len(st.session_state.captured_photos)}. Kamu harus menyimpan **4 foto** di **Tahap 2**!")
+    elif len(st.session_state.cropped_photos) < 4:
+        st.warning("⚠️ Foto belum lengkap atau posisi belum diatur di **Tahap 2**!")
     else:
         selected_filter = st.selectbox("Pilih Filter Foto:", ["Normal", "Vintage", "Black & White (Abu-abu)"])
         
-        with st.spinner("Sedang memproses dan memasukkan foto ke frame..."):
-            final_image = replace_green_screen(st.session_state.selected_frame, st.session_state.captured_photos, selected_filter)
+        with st.spinner("Memproses dan memasukkan foto ke frame..."):
+            final_image = replace_green_screen_manual(
+                st.session_state.selected_frame, 
+                st.session_state.cropped_photos, 
+                selected_filter
+            )
         
         if final_image:
             st.image(final_image, caption="Hasil Akhir Photobooth", use_container_width=True)
@@ -175,4 +207,4 @@ elif step == "3. FILTER & HASIL":
                 mime="image/png"
             )
         else:
-            st.error("Gagal memproses frame. Pastikan format file frame valid.")
+            st.error("Gagal memproses frame. Pastikan format file frame valid dan memiliki area hijau.")
