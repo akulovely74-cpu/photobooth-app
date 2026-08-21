@@ -1,69 +1,178 @@
 import streamlit as st
 import cv2
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageEnhance
+import os
 import io
 
-st.set_page_config(page_title="PHOTOBOOTH FIX", layout="wide")
+# --- SETTING APLIKASI ---
+st.set_page_config(page_title="PHOTOBOOTH", layout="wide")
 
+# CSS: Tombol lebih cantik & teks tetap terlihat jelas
 st.markdown("""
 <style>
     .stApp { background-color: #FFFFFF !important; color: #000000 !important; }
-    .stButton>button { background-color: #4A90E2 !important; color: white !important; border-radius: 8px; font-weight: bold; width: 100%; }
-    .stDownloadButton>button { background-color: #27AE60 !important; color: white !important; border-radius: 8px; font-weight: bold; width: 100%; }
+    .title-text { text-align: center; font-size: 30px; font-weight: bold; color: #333333; margin-bottom: 20px; }
+    div[data-testid="stRadio"] *, div[data-testid="stMarkdownContainer"] * { color: #000000 !important; }
+    
+    /* Tombol warna biru & hijau elegan */
+    .stButton>button { background-color: #4A90E2 !important; color: white !important; border-radius: 8px; font-weight: bold; border: none; width: 100%; }
+    .stDownloadButton>button { background-color: #27AE60 !important; color: white !important; border-radius: 8px; font-weight: bold; border: none; width: 100%; }
 </style>
 """, unsafe_allow_html=True)
 
-st.title("📸 PHOTOBOOTH PRO")
+st.markdown("<div class='title-text'>📸 PHOTOBOOTH 📸</div>", unsafe_allow_html=True)
 
-# Sidebar Pengatur
-st.sidebar.title("⚙️ Setelan Sensitivitas Hijau")
-h_min = st.sidebar.slider("Hijau Min (H min)", 0, 180, 35)
-h_max = st.sidebar.slider("Hijau Max (H max)", 0, 180, 85)
+if 'selected_frame' not in st.session_state: 
+    st.session_state.selected_frame = ""
+if 'captured_photos' not in st.session_state: 
+    st.session_state.captured_photos = []
 
-# Input Upload
-frame_file = st.file_uploader("1. Upload Frame Green Screen (PNG/JPG):", type=['png', 'jpg', 'jpeg'])
-photo_files = st.file_uploader("2. Upload Foto-foto Kamu:", type=['png', 'jpg', 'jpeg'], accept_multiple_files=True)
+step = st.radio("PILIH TAHAPAN:", ["1. PILIH FRAME", "2. AMBIL 4 FOTO", "3. FILTER & HASIL"], horizontal=True)
 
-if frame_file and photo_files:
-    if st.button("PROSES FOTO SEKARANG"):
-        # Baca Frame
-        frame_bytes = np.asarray(bytearray(frame_file.read()), dtype=np.uint8)
-        frame = cv2.imdecode(frame_bytes, 1)
-        h, w, _ = frame.shape
+def apply_filter(img, filter_type):
+    if filter_type == "Vintage":
+        img = ImageEnhance.Color(img).enhance(0.8)
+        img = ImageEnhance.Contrast(img).enhance(1.1)
+        r, g, b = img.split()
+        r = r.point(lambda i: i * 1.1)
+        b = b.point(lambda i: i * 0.8)
+        img = Image.merge('RGB', (r, g, b))
+    elif filter_type == "Black & White (Abu-abu)":
+        img = ImageOps.grayscale(img).convert("RGB")
+        img = ImageEnhance.Contrast(img).enhance(1.2)
+    return img
+
+def replace_green_screen(frame_path, photos, filter_type):
+    frame_cv = cv2.imread(frame_path)
+    if frame_cv is None: 
+        return None
         
-        # Deteksi Hijau
-        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        mask = cv2.inRange(hsv, (h_min, 40, 40), (h_max, 255, 255))
+    # Konversi Frame ke HSV untuk pendeteksian warna hijau
+    hsv = cv2.cvtColor(frame_cv, cv2.COLOR_BGR2HSV)
+    
+    # Rentang rentang warna hijau (Hijau murni / Neon / Green Screen)
+    lower_green = np.array([35, 40, 40])
+    upper_green = np.array([85, 255, 255])
+    
+    # Masking area hijau
+    mask = cv2.inRange(hsv, lower_green, upper_green)
+    
+    # Pembersihan Noise pada Masking
+    kernel = np.ones((5, 5), np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    
+    # Cari Kontur
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    
+    # Saring hanya kontur berukuran besar (mencegah titik noise terdeteksi sebagai slot)
+    valid_contours = [c for c in contours if cv2.contourArea(c) > 3000]
+    
+    # Urutkan kontur dari Atas ke Bawah, lalu dari Kiri ke Kanan
+    # b[1] adalah koordinat Y, b[0] adalah koordinat X
+    bounding_boxes = sorted([cv2.boundingRect(c) for c in valid_contours], key=lambda b: (b[1] // 100, b[0]))
+    
+    result = frame_cv.copy()
+    
+    # Proses pengisian foto ke slot
+    for idx, (x, y, w, h) in enumerate(bounding_boxes):
+        if idx < len(photos) and idx < 4:
+            # 1. Terapkan Filter pada Foto
+            photo = apply_filter(photos[idx], filter_type)
+            
+            # 2. Crop & Resize foto sesuai ukuran bounding box secara rapi (LANCZOS)
+            photo_resized = ImageOps.fit(photo, (w, h), Image.Resampling.LANCZOS)
+            photo_cv = cv2.cvtColor(np.array(photo_resized), cv2.COLOR_RGB2BGR)
+            
+            # 3. Ambil potongan area frame & potongan mask hijau secara PRESISI
+            sub_frame = result[y:y+h, x:x+w]
+            sub_mask = mask[y:y+h, x:x+w]
+            
+            # 4. Buat Mask 3 Channel (BGR)
+            mask_3d = cv2.merge([sub_mask, sub_mask, sub_mask])
+            
+            # 5. Lakukan Penimpaan HANYA pada piksel yang bernilai HIJAU (>0)
+            # Jika piksel hijau -> ganti Foto. Jika BUKAN hijau (hiasan/frame) -> biarkan Frame Asli
+            filled_sub = np.where(mask_3d > 0, photo_cv, sub_frame)
+            
+            # Putar balik ke gambar utama
+            result[y:y+h, x:x+w] = filled_sub
+
+    return Image.fromarray(cv2.cvtColor(result, cv2.COLOR_BGR2RGB))
+
+
+# --- TAHAP 1: PILIH FRAME ---
+if step == "1. PILIH FRAME":
+    st.subheader("🎨 PILIH DESIGN FRAME")
+    frame_files = sorted([os.path.join(r, f) for r, _, fs in os.walk(".") if ".git" not in r for f in fs if f.lower().startswith("frame") and f.lower().endswith(('.png', '.jpg', '.jpeg'))])
+    
+    if not frame_files: 
+        st.warning("⚠️ Belum ada file frame! Pastikan nama file frame diawali kata 'frame' (contoh: frame1.png, frame2.jpg) di folder proyek kamu.")
+    else:
+        cols = st.columns(2)
+        for idx, f_path in enumerate(frame_files):
+            with cols[idx % 2]:
+                st.image(f_path, use_container_width=True)
+                if st.button(f"Pilih Frame {idx+1}", key=f"btn_{idx}"):
+                    st.session_state.selected_frame = f_path
+                    st.success(f"✅ Frame {idx+1} Terpilih!")
+
+# --- TAHAP 2: AMBIL / UPLOAD 4 FOTO ---
+elif step == "2. AMBIL 4 FOTO":
+    st.subheader("📸 UPLOAD FOTO")
+    st.info("Unggah **tepat 4 foto** agar semua slot di dalam frame terisi penuh!")
+    
+    uploaded_files = st.file_uploader("Upload 4 Foto Sekaligus (Sesuai urutan dari atas ke bawah):", type=['png', 'jpg', 'jpeg'], accept_multiple_files=True)
+    
+    if uploaded_files:
+        if len(uploaded_files) != 4:
+            st.error(f"⚠️ Kamu mengupload {len(uploaded_files)} foto. Tolong upload **TEPAT 4 FOTO**!")
+        else:
+            if st.button("💾 Simpan & Proses 4 Foto"):
+                st.session_state.captured_photos = [Image.open(f) for f in uploaded_files]
+                st.success("✅ Tepat 4 foto berhasil disimpan! Silakan lanjut ke Tahap 3.")
+            
+    if st.session_state.captured_photos:
+        st.write("---")
+        st.write(f"📸 **Foto tersimpan saat ini:** {len(st.session_state.captured_photos)} foto")
         
-        # Cari Lubang
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        boxes = [cv2.boundingRect(c) for c in contours if cv2.contourArea(c) > 1000]
-        boxes = sorted(boxes, key=lambda b: (b[1], b[0]))
+        # Tampilkan preview 4 foto yang diupload secara bersampingan
+        cols_preview = st.columns(4)
+        for i, photo_preview in enumerate(st.session_state.captured_photos):
+            with cols_preview[i]:
+                st.image(photo_preview, caption=f"Foto {i+1}", use_container_width=True)
+                
+        if st.button("🔄 Reset / Ganti Foto"):
+            st.session_state.captured_photos = []
+            st.rerun()
+
+# --- TAHAP 3: FILTER & HASIL ---
+elif step == "3. FILTER & HASIL":
+    st.subheader("✨ HASIL PHOTOBOOTH")
+    
+    # Validasi kelengkapan data
+    if not st.session_state.selected_frame:
+        st.warning("⚠️ Kamu BELUM memilih frame di **Tahap 1**!")
+    elif len(st.session_state.captured_photos) < 4:
+        st.warning(f"⚠️ Foto tersimpan baru {len(st.session_state.captured_photos)}. Kamu harus menyimpan **4 foto** di **Tahap 2**!")
+    else:
+        selected_filter = st.selectbox("Pilih Filter Foto:", ["Normal", "Vintage", "Black & White (Abu-abu)"])
         
-        # Tempel Foto
-        photo_layer = np.zeros((h, w, 3), dtype=np.uint8)
-        photos = [Image.open(f) for f in photo_files]
+        with st.spinner("Sedang memproses dan memasukkan foto ke frame..."):
+            final_image = replace_green_screen(st.session_state.selected_frame, st.session_state.captured_photos, selected_filter)
         
-        for i, (bx, by, bw, bh) in enumerate(boxes):
-            if i < len(photos):
-                p = photos[i].convert("RGB")
-                p = ImageOps.fit(p, (bw, bh), Image.Resampling.LANCZOS)
-                p_cv = cv2.cvtColor(np.array(p), cv2.COLOR_RGB2BGR)
-                photo_layer[by:by+bh, bx:bx+bw] = p_cv
-        
-        # Potong Presisi (Foto tidak meleber ke luar)
-        mask_3d = cv2.merge([mask, mask, mask])
-        photo_clipped = cv2.bitwise_and(photo_layer, mask_3d)
-        frame_no_green = cv2.bitwise_and(frame, cv2.bitwise_not(mask_3d))
-        
-        final = cv2.add(frame_no_green, photo_clipped)
-        final_pil = Image.fromarray(cv2.cvtColor(final, cv2.COLOR_BGR2RGB))
-        
-        # Tampilkan
-        st.image(final_pil, use_container_width=True)
-        
-        # Download
-        buf = io.BytesIO()
-        final_pil.save(buf, format="PNG")
-        st.download_button("📥 DOWNLOAD HASIL", buf.getvalue(), "hasil_photobooth.png", "image/png")
+        if final_image:
+            st.image(final_image, caption="Hasil Akhir Photobooth", use_container_width=True)
+            
+            # Preparation Download
+            buf = io.BytesIO()
+            final_image.save(buf, format="PNG")
+            
+            st.download_button(
+                label="📥 DOWNLOAD HASIL (HD)", 
+                data=buf.getvalue(), 
+                file_name="photobooth_result.png", 
+                mime="image/png"
+            )
+        else:
+            st.error("Gagal memproses frame. Pastikan format file frame valid.")
