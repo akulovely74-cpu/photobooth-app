@@ -1,25 +1,31 @@
 import streamlit as st
 import cv2
 import numpy as np
-from PIL import Image, ImageOps, ImageEnhance
+from PIL import Image, ImageOps
 import os
-from datetime import datetime
 
-# --- SETTING APLIKASI ---
 st.set_page_config(page_title="PHOTOBOOTH", layout="wide")
 
-st.markdown("""
-<style>
-    .stApp { background-color: #FFFFFF; color: #111111; }
-    .title-text { text-align: center; font-size: 36px; font-weight: bold; color: #111111; margin-bottom: 20px; }
-    .stButton>button { background-color: #111111; color: white; border-radius: 8px; font-weight: bold; border: none; width: 100%; }
-</style>
-""", unsafe_allow_html=True)
+st.markdown("<h1 style='text-align: center;'>📸 PHOTOBOOTH 📸</h1>", unsafe_allow_html=True)
 
-st.markdown("<div class='title-text'>📸 PHOTOBOOTH 📸</div>", unsafe_allow_html=True)
+# Otomatis cari semua file gambar (png, jpg, jpeg) di seluruh subfolder
+@st.cache_data
+def get_all_image_files():
+    valid_extensions = ('.png', '.jpg', '.jpeg', '.PNG', '.JPG', '.JPEG')
+    image_paths = []
+    for root, dirs, files in os.walk("."):
+        # Lewati folder tersembunyi/system
+        if ".git" in root or ".streamlit" in root:
+            continue
+        for file in files:
+            if file.endswith(valid_extensions):
+                image_paths.append(os.path.join(root, file))
+    return sorted(image_paths)
 
-if 'selected_frame' not in st.session_state:
-    st.session_state.selected_frame = "photostrip/frame1.jpeg"
+all_images = get_all_image_files()
+
+if 'selected_frame' not in st.session_state and all_images:
+    st.session_state.selected_frame = all_images[0]
 if 'captured_photos' not in st.session_state:
     st.session_state.captured_photos = []
 
@@ -47,20 +53,19 @@ def replace_green_screen(frame_path, photos):
 
 if step == "1. PILIH FRAME":
     st.subheader("🎨 PILIH DESIGN FRAME")
-    for row_start in range(1, 21, 4):
+    
+    if not all_images:
+        st.error("⚠️ SAMA SELEKALI TIDAK ADA FILE GAMBAR DI GITHUB KAMU!")
+        st.info("Pastikan kamu sudah upload foto frame ke repository GitHub.")
+    else:
+        # Tampilkan semua gambar yang ditemukan
         cols = st.columns(4)
-        for i in range(4):
-            idx = row_start + i
-            if idx <= 20:
-                f_name = f"photostrip/frame{idx}.jpeg"
-                with cols[i]:
-                    if os.path.exists(f_name):
-                        st.image(f_name, use_container_width=True)
-                        if st.button(f"Pilih Frame {idx}", key=f"btn_{idx}"):
-                            st.session_state.selected_frame = f_name
-                            st.success(f"Frame {idx} Terpilih!")
-                    else:
-                        st.warning(f"File '{f_name}' belum ada")
+        for idx, img_path in enumerate(all_images):
+            with cols[idx % 4]:
+                st.image(img_path, caption=os.path.basename(img_path), use_container_width=True)
+                if st.button(f"Pilih Frame {idx+1}", key=f"btn_{idx}"):
+                    st.session_state.selected_frame = img_path
+                    st.success(f"Frame terpilih: {os.path.basename(img_path)}")
 
 elif step == "2. AMBIL FOTO":
     img = st.camera_input("Kamera")
@@ -68,12 +73,13 @@ elif step == "2. AMBIL FOTO":
         if st.button("Simpan"):
             st.session_state.captured_photos.append(Image.open(img))
             st.rerun()
-    if st.button("Reset"):
+    if st.button("Reset Foto"):
         st.session_state.captured_photos = []
         st.rerun()
 
 elif step == "3. FILTER & HASIL":
-    if len(st.session_state.captured_photos) > 0:
+    if len(st.session_state.captured_photos) > 0 and st.session_state.selected_frame:
         res = replace_green_screen(st.session_state.selected_frame, st.session_state.captured_photos)
         if res: st.image(res)
-    else: st.warning("Ambil foto dulu!")
+    else: 
+        st.warning("Ambil foto terlebih dahulu!")
