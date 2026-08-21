@@ -1,68 +1,98 @@
 import streamlit as st
 import cv2
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageEnhance
 import os
 import io
 
 st.set_page_config(page_title="PHOTOBOOTH", layout="wide")
 
-# CSS: Pastikan warning/pesan error terlihat jelas
-st.markdown("""
-<style>
+# --- CSS ---
+st.markdown("""<style>
     .stApp { background-color: #FFFFFF !important; }
-    div[data-testid="stWarningContainer"] { background-color: #FFD700 !important; color: black !important; font-weight: bold; }
-</style>
-""", unsafe_allow_html=True)
+    .stButton>button { background-color: #4A90E2 !important; color: white !important; }
+</style>""", unsafe_allow_html=True)
 
 st.title("📸 PHOTOBOOTH")
 
-if 'selected_frame' not in st.session_state: st.session_state.selected_frame = ""
-if 'photos' not in st.session_state: st.session_state.photos = []
+# Inisialisasi Session
+if 'selected_frame_path' not in st.session_state: st.session_state.selected_frame_path = None
+if 'captured_photos' not in st.session_state: st.session_state.captured_photos = []
 
-step = st.radio("PILIH TAHAPAN:", ["1. PILIH FRAME", "2. UPLOAD 4 FOTO", "3. HASIL"], horizontal=True)
+# --- FUNGSI PROSES ---
+def apply_filter(img, filter_type):
+    if filter_type == "Vintage":
+        img = ImageEnhance.Color(img).enhance(0.8)
+        img = ImageEnhance.Contrast(img).enhance(1.1)
+    elif filter_type == "Black & White":
+        img = ImageOps.grayscale(img).convert("RGB")
+    return img
 
-# TAHAP 1
+def replace_green_screen(frame_path, photos, filter_type):
+    frame_cv = cv2.imread(frame_path)
+    hsv = cv2.cvtColor(frame_cv, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, (35, 40, 40), (85, 255, 255))
+    kernel = np.ones((3,3), np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    valid_contours = sorted([cv2.boundingRect(c) for c in contours if cv2.contourArea(c) > 1000], key=lambda b: (b[1] // 80, b[0]))
+    
+    result = frame_cv.copy()
+    for idx, (x, y, w, h) in enumerate(valid_contours[:4]):
+        if idx < len(photos):
+            photo = ImageOps.fit(apply_filter(photos[idx], filter_type), (w, h), Image.Resampling.LANCZOS)
+            photo_cv = cv2.cvtColor(np.array(photo), cv2.COLOR_RGB2BGR)
+            sub_mask = mask[y:y+h, x:x+w]
+            mask_3d = cv2.merge([sub_mask, sub_mask, sub_mask])
+            result[y:y+h, x:x+w] = np.where(mask_3d > 0, photo_cv, result[y:y+h, x:x+w])
+    return Image.fromarray(cv2.cvtColor(result, cv2.COLOR_BGR2RGB))
+
+# --- TAHAPAN ---
+step = st.radio("PILIH TAHAPAN:", ["1. PILIH FRAME", "2. AMBIL/UPLOAD FOTO", "3. HASIL"], horizontal=True)
+
+# TAHAP 1: PILIH FRAME (AUTO SCAN FOLDER)
 if step == "1. PILIH FRAME":
-    st.subheader("1. Pilih Frame")
-    frame_files = [f for f in os.listdir('.') if f.lower().startswith("frame") and f.lower().endswith(('.png', '.jpg'))]
-    if not frame_files: st.write("Belum ada file frame di folder (nama file harus diawali 'frame')")
-    for f in frame_files:
-        if st.button(f"Pilih {f}"):
-            st.session_state.selected_frame = f
-            st.success(f"Frame {f} terpilih!")
-
-# TAHAP 2
-elif step == "2. UPLOAD 4 FOTO":
-    if not st.session_state.selected_frame:
-        st.warning("⚠️ KAMU HARUS PILIH FRAME DULU DI TAHAP 1!")
+    st.subheader("🎨 Pilih Frame")
+    folder_path = "frames"
+    if not os.path.exists(folder_path): os.makedirs(folder_path)
+    
+    files = [f for f in os.listdir(folder_path) if f.lower().startswith("frame") and f.lower().endswith(('.png', '.jpg', '.jpeg'))]
+    
+    if not files:
+        st.error(f"Folder 'frames' kosong! Masukkan minimal satu gambar diawali kata 'frame' ke dalam folder '{folder_path}'")
     else:
-        st.subheader("2. Upload 4 Foto")
-        files = st.file_uploader("Upload 4 Foto:", accept_multiple_files=True, type=['jpg','png'])
-        if len(files) == 4:
-            if st.button("SIMPAN FOTO"):
-                st.session_state.photos = [Image.open(f) for f in files]
-                st.success("Foto tersimpan!")
-        else:
-            st.info("Silakan upload tepat 4 foto.")
+        # Pilih pakai Radio Button (lebih bersih)
+        selected = st.radio("Pilih frame yang ingin digunakan:", files)
+        st.session_state.selected_frame_path = os.path.join(folder_path, selected)
+        st.image(st.session_state.selected_frame_path, width=300)
+        st.success(f"Frame {selected} dipilih!")
 
-# TAHAP 3
+# TAHAP 2: AMBIL FOTO
+elif step == "2. AMBIL/UPLOAD FOTO":
+    st.subheader("📸 Ambil atau Upload Foto")
+    col1, col2 = st.columns(2)
+    with col1:
+        st.write("📷 **Kamera Langsung**")
+        cam = st.camera_input("Ambil")
+        if cam: st.session_state.captured_photos.append(Image.open(cam))
+    with col2:
+        st.write("📁 **Upload Galeri**")
+        files = st.file_uploader("Upload 4 foto:", accept_multiple_files=True)
+        if files and st.button("Simpan Foto Galeri"):
+            st.session_state.captured_photos = [Image.open(f) for f in files]
+    
+    st.write(f"Foto terkumpul: {len(st.session_state.captured_photos)}/4")
+    if st.button("Reset Foto"): st.session_state.captured_photos = []
+
+# TAHAP 3: HASIL
 elif step == "3. HASIL":
-    if not st.session_state.selected_frame or len(st.session_state.photos) < 4:
-        st.warning("⚠️ LENGKAPI TAHAP 1 DAN 2 DULU!")
+    if not st.session_state.selected_frame_path or len(st.session_state.captured_photos) < 4:
+        st.warning("Pastikan Frame terpilih dan 4 foto sudah diupload!")
     else:
-        st.subheader("3. Hasil")
+        filt = st.selectbox("Filter", ["Normal", "Vintage", "Black & White"])
         if st.button("PROSES GAMBAR"):
-            frame = cv2.imread(st.session_state.selected_frame)
-            hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-            mask = cv2.inRange(hsv, (35, 40, 40), (85, 255, 255))
-            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            boxes = sorted([cv2.boundingRect(c) for c in contours if cv2.contourArea(c) > 1000], key=lambda b: (b[1], b[0]))
-            
-            res = frame.copy()
-            for i, (x, y, w, h) in enumerate(boxes[:4]):
-                p = ImageOps.fit(st.session_state.photos[i], (w, h))
-                p_cv = cv2.cvtColor(np.array(p), cv2.COLOR_RGB2BGR)
-                res[y:y+h, x:x+w] = p_cv
-            
-            st.image(cv2.cvtColor(res, cv2.COLOR_BGR2RGB), use_container_width=True)
+            final = replace_green_screen(st.session_state.selected_frame_path, st.session_state.captured_photos, filt)
+            st.image(final)
+            buf = io.BytesIO()
+            final.save(buf, format="PNG")
+            st.download_button("DOWNLOAD", buf.getvalue(), "hasil.png")
