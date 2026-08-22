@@ -50,49 +50,49 @@ def replace_green_screen(frame_path, photos, filter_type="Normal"):
     if frame_cv is None: 
         return None
         
-    # 1. Soften image untuk merapikan tepi masking
-    blurred = cv2.GaussianBlur(frame_cv, (5, 5), 0)
-    hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(frame_cv, cv2.COLOR_BGR2HSV)
     
-    # 2. Toleransi rentang warna hijau yang lebih luas
-    lower_green = np.array([25, 30, 30])
-    upper_green = np.array([90, 255, 255])
+    # Range khusus warna hijau neon murni agar tidak memotong area lain
+    lower_green = np.array([35, 100, 100])
+    upper_green = np.array([85, 255, 255])
     
     mask = cv2.inRange(hsv, lower_green, upper_green)
     
-    # 3. Pembersihan noise & pelebaran area mask agar foto menutup rapat
-    kernel = np.ones((5, 5), np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_DILATE, kernel)
-    
-    # 4. Deteksi kontur slot
+    # Cari kontur slot hijau
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    valid_contours = [c for c in contours if cv2.contourArea(c) > 500]
+    valid_contours = [c for c in contours if cv2.contourArea(c) > 1000]
     
     if not valid_contours:
-        st.error("⚠️ Gagal mendeteksi area hijau di frame ini!")
+        st.error("⚠️ Warna hijau tidak terdeteksi. Pastikan warna hijau pada frame adalah hijau murni.")
         return Image.fromarray(cv2.cvtColor(frame_cv, cv2.COLOR_BGR2RGB))
         
-    # Urutkan slot dari Atas ke Bawah, Kiri ke Kanan
-    bounding_boxes = sorted([cv2.boundingRect(c) for c in valid_contours], key=lambda b: (b[1], b[0]))
+    # Urutkan slot dari atas ke bawah
+    valid_contours = sorted(valid_contours, key=lambda c: cv2.boundingRect(c)[1])
     
     result = frame_cv.copy()
     
-    for idx, (x, y, w, h) in enumerate(bounding_boxes):
+    for idx, contour in enumerate(valid_contours):
         if idx < len(photos):
             photo = apply_filter(photos[idx], filter_type)
+            x, y, w, h = cv2.boundingRect(contour)
             
-            # Crop & Resize foto sesuai dimensi slot
+            # Buat mask presisi khusus mengikuti bentuk lengkungan kontur slot
+            single_slot_mask = np.zeros(frame_cv.shape[:2], dtype=np.uint8)
+            cv2.drawContours(single_slot_mask, [contour], -1, 255, -1)
+            
+            # Potong mask sesuai area bounding box
+            sub_mask = single_slot_mask[y:y+h, x:x+w]
+            
+            # Crop & resize foto pas seukuran kotak slot
             photo_resized = ImageOps.fit(photo, (w, h), Image.Resampling.LANCZOS)
             photo_cv = cv2.cvtColor(np.array(photo_resized), cv2.COLOR_RGB2BGR)
             
+            # Ambil potongan frame asli
             sub_frame = result[y:y+h, x:x+w]
-            sub_mask = mask[y:y+h, x:x+w]
             
+            # Tempel foto HANYA di dalam bentuk kontur murni (bukan bentuk kotak)
             mask_3d = cv2.merge([sub_mask, sub_mask, sub_mask])
-            
-            # Tempel foto HANYA di area hijau mask
-            result[y:y+h, x:x+w] = np.where(mask_3d > 0, photo_cv, sub_frame)
+            result[y:y+h, x:x+w] = np.where(mask_3d == 255, photo_cv, sub_frame)
 
     return Image.fromarray(cv2.cvtColor(result, cv2.COLOR_BGR2RGB))
 
