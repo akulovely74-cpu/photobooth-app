@@ -52,18 +52,21 @@ def replace_green_screen(frame_path, photos, filter_type="Normal"):
         
     hsv = cv2.cvtColor(frame_cv, cv2.COLOR_BGR2HSV)
     
-    # Range khusus warna hijau neon murni agar tidak memotong area lain
-    lower_green = np.array([35, 100, 100])
-    upper_green = np.array([85, 255, 255])
+    # 1. Deteksi ketat HANYA warna hijau neon/screen murni
+    # Saturation & Value diset tinggi (150) agar rumput kusam/kuning terblokir
+    lower_green = np.array([40, 150, 150])
+    upper_green = np.array([80, 255, 255])
     
     mask = cv2.inRange(hsv, lower_green, upper_green)
     
-    # Cari kontur slot hijau
+    # 2. Cari kontur area slot foto
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    valid_contours = [c for c in contours if cv2.contourArea(c) > 1000]
+    
+    # Buang bercak-bercak hijau kecil di background (minimal 5000 piksel)
+    valid_contours = [c for c in contours if cv2.contourArea(c) > 5000]
     
     if not valid_contours:
-        st.error("⚠️ Warna hijau tidak terdeteksi. Pastikan warna hijau pada frame adalah hijau murni.")
+        st.error("⚠️ Area hijau slot tidak terdeteksi. Pastikan area tempat foto bernilai Hijau Neon murni (RGB: 0, 255, 0).")
         return Image.fromarray(cv2.cvtColor(frame_cv, cv2.COLOR_BGR2RGB))
         
     # Urutkan slot dari atas ke bawah
@@ -76,21 +79,19 @@ def replace_green_screen(frame_path, photos, filter_type="Normal"):
             photo = apply_filter(photos[idx], filter_type)
             x, y, w, h = cv2.boundingRect(contour)
             
-            # Buat mask presisi khusus mengikuti bentuk lengkungan kontur slot
+            # Mask presisi khusus per bentuk slot (mengikuti lekukan hati/lingkaran)
             single_slot_mask = np.zeros(frame_cv.shape[:2], dtype=np.uint8)
             cv2.drawContours(single_slot_mask, [contour], -1, 255, -1)
             
-            # Potong mask sesuai area bounding box
             sub_mask = single_slot_mask[y:y+h, x:x+w]
             
-            # Crop & resize foto pas seukuran kotak slot
+            # Adjust ukuran foto sesuai bounding box slot
             photo_resized = ImageOps.fit(photo, (w, h), Image.Resampling.LANCZOS)
             photo_cv = cv2.cvtColor(np.array(photo_resized), cv2.COLOR_RGB2BGR)
             
-            # Ambil potongan frame asli
             sub_frame = result[y:y+h, x:x+w]
             
-            # Tempel foto HANYA di dalam bentuk kontur murni (bukan bentuk kotak)
+            # Tempel foto PRESISI hanya di dalam area bentuk slot
             mask_3d = cv2.merge([sub_mask, sub_mask, sub_mask])
             result[y:y+h, x:x+w] = np.where(mask_3d == 255, photo_cv, sub_frame)
 
